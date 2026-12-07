@@ -89,3 +89,68 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+class GadgetCreate(BaseModel):
+    id: Annotated[str, Field(...)]
+    name: Annotated[
+        str, Field(..., min_length=2, max_length=100, title="Gadget Name", description="Name of the gadget")]
+    brand: Annotated[str, Field(..., max_length=20, title="Gadget Brand", description="Brand of the gadget")]
+    category: Annotated[str, Field(..., max_length=50)]
+    model_number: Annotated[str, Field(..., max_length=20)]
+    price: Annotated[Decimal, Field(gt=0, max_digits=10, decimal_places=2)]
+    quantity: Annotated[int, Field(..., ge=0)]
+    color: Annotated[List[str], Field(..., )]
+    description: Annotated[str, Field(..., max_length=500)]
+
+
+class GadgetUpdate(BaseModel):
+    name: Annotated[
+        str | None, Field(None, min_length=2, max_length=100, title="Gadget Name", description="Name of the gadget")]
+    brand: Annotated[str | None, Field(None, max_length=20, title="Gadget Brand", description="Brand of the gadget")]
+    category: Annotated[str | None, Field(None, max_length=50)]
+    model_number: Annotated[str | None, Field(None, max_length=20)]
+    price: Annotated[Decimal | None, Field(None, gt=0, max_digits=10, decimal_places=2)
+    ]
+    quantity: Annotated[int | None, Field(None, ge=0)]
+    color: Annotated[List[str] | None, Field(None)]
+    description: Annotated[str | None, Field(None, max_length=500)]
+
+
+class GadgetResponse(GadgetCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+
+app = FastAPI()
+
+router = APIRouter(prefix="/nexora")
+
+app.include_router(router)
+
+
+@router.get(
+    "/gadgets/search",
+    response_model=List[GadgetResponse],
+    tags=["GET ROUTE"]
+)
+def get_gadget_by_name(
+        gadget_name: Annotated[
+            str,
+            Query(
+                ...,
+                title="Gadget Name",
+                description="Name of the gadget",
+                examples=["iPhone 18 Pro"]
+            )
+        ],
+
+        db: Session = Depends(get_db)
+):
+    gadgets = db.query(GadgetDB).filter(
+        GadgetDB.name.ilike(f"%{gadget_name}%")
+    ).all()
+
+    if not gadgets:
+        return []
+
+    return gadgets
