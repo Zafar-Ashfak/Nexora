@@ -1,5 +1,5 @@
-fastapi
 fastmcp
+fastapi
 sqlalchemy
-psycopg
-dotenv
+psycopg2-binary
+python-dotenv
