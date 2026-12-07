@@ -280,3 +280,32 @@ def update_gadget(
             detail="Database error while creating gadget"
         )
 
+
+@router.delete("/gadgets/{gadget_id}", tags=["DELETE ROUTE"])
+def delete_gadget(
+        gadget_id: str,
+        db: Session = Depends(get_db)
+):
+    existing_gadget = db.get(GadgetDB, gadget_id)
+
+    if existing_gadget is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Gadget not found"
+        )
+
+    try:
+        db.delete(existing_gadget)
+        db.commit()
+
+        return {
+            "message": "Gadget deleted successfully",
+            "gadget_id": gadget_id
+        }
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Database error while deleting gadget"
+        )
