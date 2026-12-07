@@ -189,3 +189,38 @@ def get_all_gadgets(db: Session = Depends(get_db)):
 
     return gadgets
 
+
+@router.post("/create", status_code=201, response_model=GadgetResponse, tags=["POST ROUTE"])
+def create_gadget(
+        gadget: GadgetCreate,
+        db: Session = Depends(get_db)
+):
+    if db.get(GadgetDB, gadget.id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Gadget with ID {gadget.id} already exists"
+        )
+
+    new_gadget = GadgetDB(**gadget.model_dump())
+
+    try:
+        db.add(new_gadget)
+        db.commit()
+        db.refresh(new_gadget)
+
+        return new_gadget
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Gadget already exists or violates a database constraint"
+        )
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Database error while creating gadget"
+        )
+
