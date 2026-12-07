@@ -154,3 +154,28 @@ def get_gadget_by_name(
         return []
 
     return gadgets
+
+
+@router.get("/gadgets/{gadget_id}", response_model=GadgetResponse, tags=["GET ROUTE"])
+def get_gadget(
+        gadget_id: Annotated[
+            str,
+            Path(
+                ...,
+                title="Gadget ID",
+                description="Unique ID of the gadget",
+                examples=["G001"]
+            )
+        ],
+
+        db: Session = Depends(get_db)
+):
+    gadget = db.get(GadgetDB, gadget_id)
+    if gadget is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Gadget not found"
+        )
+
+    return gadget
+
