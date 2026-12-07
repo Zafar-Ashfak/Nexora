@@ -179,3 +179,13 @@ def get_gadget(
 
     return gadget
 
+
+@router.get("/gadgets", response_model=List[GadgetResponse], tags=["GET ROUTE"])
+def get_all_gadgets(db: Session = Depends(get_db)):
+    gadgets = db.query(GadgetDB).all()
+
+    if not gadgets:
+        return []
+
+    return gadgets
+
