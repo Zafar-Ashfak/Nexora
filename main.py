@@ -224,3 +224,59 @@ def create_gadget(
             detail="Database error while creating gadget"
         )
 
+
+@router.put("/update/{gadget_id}", response_model=GadgetResponse, tags=["PUT ROUTE"])
+def update_gadget(
+        new_gadget: GadgetUpdate,
+        gadget_id: Annotated[
+            str,
+            Path(
+                ...,
+                title="Gadget ID",
+                description="Unique ID of the gadget",
+                examples=["G001"]
+            )
+        ],
+
+        db: Session = Depends(get_db)
+):
+    existing_gadget = db.get(GadgetDB, gadget_id)
+
+    if existing_gadget is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Gadget not found"
+        )
+
+    changes = new_gadget.model_dump(exclude_unset=True, exclude_none=True)
+
+    if not changes:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide at least one field"
+        )
+
+    for key, value in changes.items():
+        setattr(existing_gadget, key, value)
+
+    try:
+        db.add(existing_gadget)
+        db.commit()
+        db.refresh(existing_gadget)
+
+        return existing_gadget
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Gadget already exists or violates a database constraint"
+        )
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Database error while creating gadget"
+        )
+
