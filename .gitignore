@@ -7,14 +7,13 @@ wheels/
 *.egg-info
 
 # Virtual environments
-.venv
+.venv/
+
+# Secrets
 .env
 .env.*
 !.env.example
+
+# IDE / OS
 .idea/
-.python-version
-pyproject.toml
-src/
 .DS_Store
-README.md
-uv.lock
