@@ -1,0 +1,5 @@
+fastapi
+fastmcp
+sqlalchemy
+psycopg
+dotenv
