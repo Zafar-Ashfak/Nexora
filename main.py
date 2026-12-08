@@ -1,4 +1,5 @@
 import os
+from sqlalchemy.engine import make_url
 from decimal import Decimal
 from typing import List
 
@@ -27,11 +28,12 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL not found")
 
-# Some providers hand out postgres://, which SQLAlchemy rejects
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+# Normalize any Postgres URL to the psycopg2 driver we have installed
+url = make_url(DATABASE_URL)
+if url.drivername in ("postgres", "postgresql", "postgresql+psycopg"):
+    url = url.set(drivername="postgresql+psycopg2")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = create_engine(url, pool_pre_ping=True)
 
 # Fail fast with a clear message if the database is unreachable
 with engine.connect() as conn:
