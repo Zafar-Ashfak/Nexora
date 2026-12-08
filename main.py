@@ -1,5 +1,5 @@
 import os
-from sqlalchemy.engine import make_url
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import List
 
@@ -14,12 +14,18 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
-    create_engine,
     func,
+    select,
     text,
 )
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase
 
 load_dotenv()
 
@@ -28,17 +34,23 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL not found")
 
-# Normalize any Postgres URL to the psycopg2 driver we have installed
+# Normalize any Postgres URL to the asyncpg driver
 url = make_url(DATABASE_URL)
-if url.drivername in ("postgres", "postgresql", "postgresql+psycopg"):
-    url = url.set(drivername="postgresql+psycopg2")
+if url.drivername in ("postgres", "postgresql", "postgresql+psycopg",
+                      "postgresql+psycopg2"):
+    url = url.set(drivername="postgresql+asyncpg")
 
-engine = create_engine(url, pool_pre_ping=True)
+# asyncpg doesn't understand libpq-style params like sslmode / channel_binding
+query = dict(url.query)
+sslmode = query.pop("sslmode", None)
+query.pop("channel_binding", None)
+if sslmode and sslmode != "disable":
+    query["ssl"] = sslmode
+url = url.set(query=query)
 
-# Fail fast with a clear message if the database is unreachable
-with engine.connect() as conn:
-    version = conn.execute(text("SELECT version()")).scalar()
-    print(f"Connected to {version.split(',')[0]}")
+# Creating the engine does not connect, so this is safe at import time
+engine = create_async_engine(url, pool_pre_ping=True)
+SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
 class Base(DeclarativeBase):
@@ -73,22 +85,34 @@ class GadgetDB(Base):
     )
 
 
-Base.metadata.create_all(bind=engine)
+#  ******************** Startup / shutdown ********************
 
-SessionLocal = sessionmaker(bind=engine)
+async def init_db() -> None:
+    """Check connectivity and create tables. Call once at startup."""
+    async with engine.begin() as conn:
+        version = (await conn.execute(text("SELECT version()"))).scalar()
+        print(f"Connected to {version.split(',')[0]}")
+        await conn.run_sync(Base.metadata.create_all)
 
 
-def get_db():
-    db = SessionLocal()
-    try:
+async def close_db() -> None:
+    await engine.dispose()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await init_db()
+    yield
+    await close_db()
+
+
+async def get_db():
+    async with SessionLocal() as db:
         yield db
-    finally:
-        db.close()
 
 
-# ---------------------------------------------------------------------------
-# Schemas
-# ---------------------------------------------------------------------------
+# ******************** Schemas ********************
+
 class GadgetCreate(BaseModel):
     id: str = Field(description="Unique ID of the gadget, e.g. G001")
     name: str = Field(
@@ -129,10 +153,9 @@ class GadgetResponse(GadgetCreate):
     model_config = ConfigDict(from_attributes=True)
 
 
-# ---------------------------------------------------------------------------
-# App and routes
-# ---------------------------------------------------------------------------
-app = FastAPI(title="Nexora Gadgets API")
+# ******************** App and routes ********************
+
+app = FastAPI(title="Nexora Gadgets API", lifespan=lifespan)
 
 router = APIRouter(prefix="/nexora")
 
@@ -145,20 +168,19 @@ router = APIRouter(prefix="/nexora")
     operation_id="search_gadgets",
     tags=["GET ROUTE"],
 )
-def search_gadgets(
+async def search_gadgets(
         gadget_name: str = Query(
             title="Gadget Name",
             description="Full or partial name of the gadget (case-insensitive)",
             examples=["iPhone 18 Pro"],
         ),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_db),
 ):
     """Search gadgets by full or partial name, case-insensitive."""
-    return (
-        db.query(GadgetDB)
-        .filter(GadgetDB.name.ilike(f"%{gadget_name}%"))
-        .all()
+    result = await db.execute(
+        select(GadgetDB).where(GadgetDB.name.ilike(f"%{gadget_name}%"))
     )
+    return result.scalars().all()
 
 
 @router.get(
@@ -167,16 +189,16 @@ def search_gadgets(
     operation_id="get_gadget",
     tags=["GET ROUTE"],
 )
-def get_gadget(
+async def get_gadget(
         gadget_id: str = Path(
             title="Gadget ID",
             description="Unique ID of the gadget",
             examples=["G001"],
         ),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_db),
 ):
     """Get a single gadget by its unique ID."""
-    gadget = db.get(GadgetDB, gadget_id)
+    gadget = await db.get(GadgetDB, gadget_id)
     if gadget is None:
         raise HTTPException(status_code=404, detail="Gadget not found")
     return gadget
@@ -188,9 +210,10 @@ def get_gadget(
     operation_id="list_gadgets",
     tags=["GET ROUTE"],
 )
-def list_gadgets(db: Session = Depends(get_db)):
+async def list_gadgets(db: AsyncSession = Depends(get_db)):
     """List all gadgets."""
-    return db.query(GadgetDB).all()
+    result = await db.execute(select(GadgetDB))
+    return result.scalars().all()
 
 
 @router.post(
@@ -200,9 +223,11 @@ def list_gadgets(db: Session = Depends(get_db)):
     operation_id="create_gadget",
     tags=["POST ROUTE"],
 )
-def create_gadget(gadget: GadgetCreate, db: Session = Depends(get_db)):
+async def create_gadget(
+        gadget: GadgetCreate, db: AsyncSession = Depends(get_db)
+):
     """Create a new gadget. The ID and model number must be unique."""
-    if db.get(GadgetDB, gadget.id):
+    if await db.get(GadgetDB, gadget.id):
         raise HTTPException(
             status_code=409,
             detail=f"Gadget with ID {gadget.id} already exists",
@@ -212,19 +237,19 @@ def create_gadget(gadget: GadgetCreate, db: Session = Depends(get_db)):
 
     try:
         db.add(new_gadget)
-        db.commit()
-        db.refresh(new_gadget)
+        await db.commit()
+        await db.refresh(new_gadget)
         return new_gadget
 
     except IntegrityError:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=409,
             detail="Gadget already exists or violates a database constraint",
         )
 
     except SQLAlchemyError:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=500, detail="Database error while creating gadget"
         )
@@ -236,17 +261,17 @@ def create_gadget(gadget: GadgetCreate, db: Session = Depends(get_db)):
     operation_id="update_gadget",
     tags=["PUT ROUTE"],
 )
-def update_gadget(
+async def update_gadget(
         new_gadget: GadgetUpdate,
         gadget_id: str = Path(
             title="Gadget ID",
             description="Unique ID of the gadget",
             examples=["G001"],
         ),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_db),
 ):
     """Update any subset of a gadget's fields. At least one field is required."""
-    existing_gadget = db.get(GadgetDB, gadget_id)
+    existing_gadget = await db.get(GadgetDB, gadget_id)
 
     if existing_gadget is None:
         raise HTTPException(status_code=404, detail="Gadget not found")
@@ -262,19 +287,19 @@ def update_gadget(
         setattr(existing_gadget, key, value)
 
     try:
-        db.commit()
-        db.refresh(existing_gadget)
+        await db.commit()
+        await db.refresh(existing_gadget)
         return existing_gadget
 
     except IntegrityError:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=409,
             detail="Update violates a database constraint",
         )
 
     except SQLAlchemyError:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=500, detail="Database error while updating gadget"
         )
@@ -285,34 +310,33 @@ def update_gadget(
     operation_id="delete_gadget",
     tags=["DELETE ROUTE"],
 )
-def delete_gadget(
+async def delete_gadget(
         gadget_id: str = Path(
             title="Gadget ID",
             description="Unique ID of the gadget",
             examples=["G001"],
         ),
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_db),
 ):
     """Delete a gadget by its unique ID."""
-    existing_gadget = db.get(GadgetDB, gadget_id)
+    existing_gadget = await db.get(GadgetDB, gadget_id)
 
     if existing_gadget is None:
         raise HTTPException(status_code=404, detail="Gadget not found")
 
     try:
-        db.delete(existing_gadget)
-        db.commit()
+        await db.delete(existing_gadget)
+        await db.commit()
         return {
             "message": "Gadget deleted successfully",
             "gadget_id": gadget_id,
         }
 
     except SQLAlchemyError:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=500, detail="Database error while deleting gadget"
         )
 
 
-# Must come AFTER all routes are registered on the router
 app.include_router(router)
